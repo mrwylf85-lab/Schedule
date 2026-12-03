@@ -1,1 +1,402 @@
+name: Build widget
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.5"
+      - name: Create project
+        run: |
+          set -e
+          mkdir -p .
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Schedule"
+          include(":app")
+          EOF_FILE
+          mkdir -p .
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.2.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.22" apply false
+          }
+          EOF_FILE
+          mkdir -p .
+          cat > gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.schedule"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.example.schedule"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="Расписание"
+                  android:icon="@android:drawable/ic_menu_agenda"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".ScheduleWidget" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.appwidget.provider"
+                          android:resource="@xml/schedule_widget_info" />
+                  </receiver>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/schedule
+          cat > app/src/main/java/com/example/schedule/MainActivity.kt <<'EOF_FILE'
+          package com.example.schedule
 
+          import android.app.Activity
+          import android.os.Bundle
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val tv = TextView(this)
+                  tv.text = "Виджет установлен ✅\n\nУдерживай палец на рабочем столе → Виджеты → Расписание"
+                  tv.textSize = 18f
+                  tv.setPadding(48, 160, 48, 48)
+                  setContentView(tv)
+                  ScheduleWidget.refreshAll(this)
+                  ScheduleWidget.scheduleNext(this)
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/java/com/example/schedule
+          cat > app/src/main/java/com/example/schedule/ScheduleWidget.kt <<'EOF_FILE'
+          package com.example.schedule
+
+          import android.app.AlarmManager
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.view.View
+          import android.widget.RemoteViews
+          import java.util.Calendar
+
+          data class Lesson(val name: String, val room: String, val start: Int, val end: Int)
+
+          object Schedule {
+              // Звонки (минуты от полуночи)
+              private val bells = listOf(
+                  9 * 60 to 9 * 60 + 45,
+                  9 * 60 + 55 to 10 * 60 + 40,
+                  11 * 60 to 11 * 60 + 45,
+                  12 * 60 + 5 to 12 * 60 + 50,
+                  13 * 60 + 5 to 13 * 60 + 50,
+                  14 * 60 to 14 * 60 + 45,
+                  14 * 60 + 55 to 15 * 60 + 40
+              )
+
+              private val emoji = mapOf(
+                  "Разговор о важном" to "💬", "Музыка" to "🎵", "Труд" to "🛠", "Химия" to "🧪",
+                  "Алгебра" to "➗", "Геометрия" to "📐", "Статистика" to "📊", "История" to "🏛",
+                  "География" to "🌍", "Физика" to "⚛️", "Литература" to "📚", "Английский язык" to "🇬🇧",
+                  "ОБЗР" to "🦺", "Биология" to "🧬", "Русский язык" to "✍️", "Физкультура" to "⚽",
+                  "Информатика" to "💻"
+              )
+
+              // КАБИНЕТЫ: убери // и впиши свои. Пример: "История" to "Кабинет 41",
+              private val rooms = mapOf<String, String>(
+                  // "История" to "Кабинет 41",
+                  // "Химия" to "Кабинет 10",
+              )
+
+              private fun day(vararg names: String): List<Lesson> =
+                  names.mapIndexedNotNull { i, n ->
+                      if (n.isBlank()) null
+                      else Lesson("${emoji[n] ?: "📘"} $n", rooms[n] ?: "", bells[i].first, bells[i].second)
+                  }
+
+              // РАСПИСАНИЕ. Пустая строка "" = окно (урока нет)
+              val week: Map<Int, List<Lesson>> = mapOf(
+                  Calendar.MONDAY to day("Разговор о важном", "Музыка", "Труд", "Химия", "Алгебра", "Геометрия", "Статистика"),
+                  Calendar.TUESDAY to day("История", "География", "Физика", "Химия", "Литература", "Литература", "Английский язык"),
+                  Calendar.WEDNESDAY to day("ОБЗР", "История", "Биология", "Геометрия", "Английский язык", "Алгебра", "Русский язык"),
+                  Calendar.THURSDAY to day("География", "Физкультура", "История", "Алгебра", "Биология", "Русский язык", ""),
+                  Calendar.FRIDAY to day("Русский язык", "Геометрия", "Информатика", "Физкультура", "Химия", "Физика", "Английский язык")
+              )
+          }
+
+          class ScheduleWidget : AppWidgetProvider() {
+
+              override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+                  refreshAll(context)
+                  scheduleNext(context)
+              }
+
+              override fun onEnabled(context: Context) = scheduleNext(context)
+
+              override fun onDisabled(context: Context) {
+                  (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(tickIntent(context))
+              }
+
+              override fun onReceive(context: Context, intent: Intent) {
+                  super.onReceive(context, intent)
+                  if (intent.action == ACTION_TICK) {
+                      refreshAll(context)
+                      scheduleNext(context)
+                  }
+              }
+
+              companion object {
+                  const val ACTION_TICK = "com.example.schedule.TICK"
+
+                  private fun tickIntent(context: Context): PendingIntent {
+                      val i = Intent(context, ScheduleWidget::class.java).setAction(ACTION_TICK)
+                      return PendingIntent.getBroadcast(
+                          context, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                      )
+                  }
+
+                  fun scheduleNext(context: Context) {
+                      val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                      val next = System.currentTimeMillis() / 60000 * 60000 + 60000
+                      am.setAndAllowWhileIdle(AlarmManager.RTC, next, tickIntent(context))
+                  }
+
+                  fun refreshAll(context: Context) {
+                      val mgr = AppWidgetManager.getInstance(context)
+                      val ids = mgr.getAppWidgetIds(ComponentName(context, ScheduleWidget::class.java))
+                      if (ids.isNotEmpty()) mgr.updateAppWidget(ids, build(context))
+                  }
+
+                  private fun fmt(m: Int) = "%02d:%02d".format(m / 60, m % 60)
+                  private fun hm(m: Int) = "%d:%02d".format(m / 60, m % 60)
+
+                  private val dayNames = arrayOf("Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб")
+                  private val monthNames = arrayOf("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+
+                  private fun build(context: Context): RemoteViews {
+                      val rv = RemoteViews(context.packageName, R.layout.widget_schedule)
+                      val cal = Calendar.getInstance()
+                      val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                      val dow = cal.get(Calendar.DAY_OF_WEEK)
+                      val lessons = Schedule.week[dow].orEmpty()
+
+                      val current = lessons.firstOrNull { now >= it.start && now < it.end }
+                      val upcoming = lessons.filter { it.start > now }
+                      val main = current ?: upcoming.firstOrNull()
+
+                      rv.setTextViewText(
+                          R.id.tvDate,
+                          "${dayNames[dow - 1]} · ${cal.get(Calendar.DAY_OF_MONTH)} ${monthNames[cal.get(Calendar.MONTH)]}"
+                      )
+
+                      if (main != null) {
+                          val status = when {
+                              current != null -> "УРОК"
+                              now < lessons.first().start -> "ДО УРОКОВ"
+                              else -> "ПЕРЕМЕНА"
+                          }
+                          rv.setTextViewText(R.id.tvStatus, "⚡ $status")
+                          rv.setTextViewText(R.id.tvName, main.name)
+                          if (main.room.isEmpty()) {
+                              rv.setViewVisibility(R.id.tvRoom, View.GONE)
+                          } else {
+                              rv.setViewVisibility(R.id.tvRoom, View.VISIBLE)
+                              rv.setTextViewText(R.id.tvRoom, main.room)
+                          }
+                          rv.setTextViewText(R.id.tvTime, "${fmt(main.start)}–${fmt(main.end)}")
+                          val left = if (current != null) current.end - now else main.start - now
+                          rv.setTextViewText(R.id.tvTimer, "⏱ ${hm(left)}")
+
+                          val after = lessons.filter { it.start > main.start }
+                          val next = after.getOrNull(0)
+                          val later = after.getOrNull(1)
+                          rv.setTextViewText(
+                              R.id.tvNext,
+                              if (next != null) "Далее  ${fmt(next.start)} · ${next.name}" else "Это последний урок"
+                          )
+                          rv.setTextViewText(
+                              R.id.tvLater,
+                              if (later != null) "Потом ${fmt(later.start)} ${later.name}" else ""
+                          )
+                      } else {
+                          rv.setTextViewText(R.id.tvStatus, if (lessons.isEmpty()) "⚡ ВЫХОДНОЙ" else "⚡ УРОКИ ОКОНЧЕНЫ")
+                          rv.setTextViewText(R.id.tvName, if (lessons.isEmpty()) "Уроков нет 🎉" else "Свобода 🎉")
+                          rv.setViewVisibility(R.id.tvRoom, View.GONE)
+                          rv.setTextViewText(R.id.tvTime, "")
+                          rv.setTextViewText(R.id.tvTimer, "")
+                          rv.setTextViewText(R.id.tvNext, "")
+                          rv.setTextViewText(R.id.tvLater, "")
+                      }
+
+                      if (lessons.isNotEmpty() && now < lessons.last().end) {
+                          val last = lessons.last()
+                          rv.setTextViewText(R.id.tvLeft, hm(last.end - now))
+                          rv.setTextViewText(R.id.tvChip, "${lessons.count { it.end > now }} ур. · до ${fmt(last.end)}")
+                      } else {
+                          rv.setTextViewText(R.id.tvLeft, "0:00")
+                          rv.setTextViewText(R.id.tvChip, "Всё!")
+                      }
+
+                      rv.setOnClickPendingIntent(R.id.root, tickIntent(context))
+                      return rv
+                  }
+              }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/widget_schedule.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/root"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="@drawable/widget_bg"
+              android:orientation="horizontal"
+              android:padding="10dp">
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="match_parent"
+                  android:layout_weight="1.6"
+                  android:gravity="center_vertical"
+                  android:orientation="vertical"
+                  android:paddingStart="4dp">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="horizontal">
+                      <TextView android:id="@+id/tvStatus" android:layout_width="0dp" android:layout_height="wrap_content"
+                          android:layout_weight="1" android:maxLines="1" android:textColor="#C4B5FD" android:textSize="11sp" android:textStyle="bold" />
+                      <TextView android:id="@+id/tvDate" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#E0D8FF" android:textSize="11sp" android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <TextView android:id="@+id/tvName" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFF" android:textSize="22sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/tvRoom" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textColor="#B8A9F5" android:textSize="13sp" android:textStyle="bold" />
+
+                  <LinearLayout
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:gravity="center_vertical"
+                      android:orientation="horizontal">
+                      <TextView android:id="@+id/tvTime" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:textColor="#FFFFFF" android:textSize="18sp" android:textStyle="bold" />
+                      <TextView android:id="@+id/tvTimer" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                          android:layout_marginStart="8dp" android:textColor="#C4B5FD" android:textSize="12sp" android:textStyle="bold" />
+                  </LinearLayout>
+
+                  <TextView android:id="@+id/tvNext" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
+              </LinearLayout>
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="match_parent"
+                  android:layout_marginStart="8dp"
+                  android:layout_weight="1"
+                  android:background="@drawable/widget_panel"
+                  android:gravity="center_vertical"
+                  android:orientation="vertical"
+                  android:padding="10dp">
+
+                  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:text="🏠 ДО ДОМА" android:textColor="#2A1A10" android:textSize="11sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/tvLeft" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:textColor="#1E1208" android:textSize="28sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/tvChip" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:background="@drawable/widget_chip" android:paddingStart="8dp" android:paddingEnd="8dp"
+                      android:paddingTop="2dp" android:paddingBottom="2dp"
+                      android:textColor="#3A2412" android:textSize="11sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/tvLater" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:layout_marginTop="6dp" android:ellipsize="end" android:maxLines="2"
+                      android:textColor="#2A1A10" android:textSize="11sp" android:textStyle="bold" />
+              </LinearLayout>
+          </LinearLayout>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/widget_bg.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient android:angle="0" android:startColor="#140B3A" android:centerColor="#2D1B7A" android:endColor="#8A3FBF" />
+              <corners android:radius="26dp" />
+          </shape>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/widget_panel.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#FFD3AE" />
+              <corners android:radius="20dp" />
+          </shape>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/widget_chip.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <solid android:color="#E8BE9B" />
+              <corners android:radius="8dp" />
+          </shape>
+          EOF_FILE
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/schedule_widget_info.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:initialLayout="@layout/widget_schedule"
+              android:minWidth="250dp"
+              android:minHeight="110dp"
+              android:targetCellWidth="4"
+              android:targetCellHeight="2"
+              android:resizeMode="horizontal|vertical"
+              android:updatePeriodMillis="1800000"
+              android:widgetCategory="home_screen" />
+          EOF_FILE
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: schedule-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
