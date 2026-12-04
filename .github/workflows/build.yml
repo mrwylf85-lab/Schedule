@@ -214,6 +214,13 @@ jobs:
                   private val dayNames = arrayOf("Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб")
                   private val monthNames = arrayOf("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 
+                  private fun workoutFor(dow: Int): Pair<Int, Int>? = when (dow) {
+                      Calendar.TUESDAY -> 18 * 60 to 21 * 60
+                      Calendar.WEDNESDAY -> 17 * 60 + 30 to 21 * 60
+                      Calendar.THURSDAY, Calendar.FRIDAY -> 18 * 60 to 21 * 60
+                      else -> null
+                  }
+
                   private fun build(context: Context): RemoteViews {
                       val rv = RemoteViews(context.packageName, R.layout.widget_schedule)
                       val cal = Calendar.getInstance()
@@ -229,6 +236,22 @@ jobs:
                           R.id.tvDate,
                           "${dayNames[dow - 1]} · ${cal.get(Calendar.DAY_OF_MONTH)} ${monthNames[cal.get(Calendar.MONTH)]}"
                       )
+
+                      val workout = workoutFor(dow)
+                      if (workout == null) {
+                          rv.setViewVisibility(R.id.tvWorkout, View.GONE)
+                          rv.setViewVisibility(R.id.tvWorkoutTime, View.GONE)
+                      } else {
+                          rv.setViewVisibility(R.id.tvWorkout, View.VISIBLE)
+                          rv.setViewVisibility(R.id.tvWorkoutTime, View.VISIBLE)
+                          val workoutLabel = when {
+                              now < workout.first -> "🏋️ ТРЕНИРОВКА СЕГОДНЯ"
+                              now < workout.second -> "🏋️ ТРЕНИРОВКА ИДЁТ"
+                              else -> "✓ ТРЕНИРОВКА ЗАВЕРШЕНА"
+                          }
+                          rv.setTextViewText(R.id.tvWorkout, workoutLabel)
+                          rv.setTextViewText(R.id.tvWorkoutTime, "${fmt(workout.first)}–${fmt(workout.second)}")
+                      }
 
                       if (main != null) {
                           val status = when {
@@ -331,6 +354,12 @@ jobs:
 
                   <TextView android:id="@+id/tvNext" android:layout_width="match_parent" android:layout_height="wrap_content"
                       android:ellipsize="end" android:maxLines="1" android:textColor="#FFFFFF" android:textSize="13sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/tvWorkout" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:layout_marginTop="3dp" android:ellipsize="end" android:maxLines="1"
+                      android:textColor="#FFD3AE" android:textSize="12sp" android:textStyle="bold" />
+                  <TextView android:id="@+id/tvWorkoutTime" android:layout_width="match_parent" android:layout_height="wrap_content"
+                      android:ellipsize="end" android:maxLines="1"
+                      android:textColor="#E0D8FF" android:textSize="11sp" />
               </LinearLayout>
 
               <LinearLayout
