@@ -302,6 +302,8 @@ jobs:
                       rv.setOnClickPendingIntent(R.id.root, tickIntent(context))
                       return rv
                   }
+              }
+          }
           EOF_FILE
           mkdir -p app/src/main/res/layout
           cat > app/src/main/res/layout/widget_schedule.xml <<'EOF_FILE'
