@@ -386,7 +386,8 @@ jobs:
           <shape xmlns:android="http://schemas.android.com/apk/res/android">
               <solid android:color="#181818" />
               <corners android:radius="18dp" />
-          </shape> EOF_FILE
+          </shape>
+          EOF_FILE
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/widget_chip.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
