@@ -371,14 +371,15 @@ jobs:
                   <TextView android:id="@+id/tvLesson7" android:layout_width="match_parent" android:layout_height="wrap_content" android:maxLines="1" android:ellipsize="end" android:textColor="#F2F2F2" android:textSize="12sp" />
               </LinearLayout>
           </LinearLayout>
-          EOF_FILE EOF_FILE
+          EOF_FILE
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/widget_bg.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android">
               <solid android:color="#080808" />
               <corners android:radius="26dp" />
-          </shape> EOF_FILE
+          </shape>
+          EOF_FILE
           mkdir -p app/src/main/res/drawable
           cat > app/src/main/res/drawable/widget_panel.xml <<'EOF_FILE'
           <?xml version="1.0" encoding="utf-8"?>
